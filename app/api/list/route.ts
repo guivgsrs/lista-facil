@@ -61,37 +61,48 @@ export async function POST(req: NextRequest) {
   const body = await req.json()
   const { items } = body as { items: Array<{ name: string; section: string; order_index: number; qty: number }> }
 
-  // Archive any existing draft lists
-  await supabase
-    .from('shopping_lists')
-    .update({ status: 'completed' })
-    .in('status', ['draft', 'active'])
+  try {
+    // Archive any existing draft lists
+    await supabase
+      .from('shopping_lists')
+      .update({ status: 'completed' })
+      .in('status', ['draft', 'active'])
 
-  // Create new list
-  const { data: list, error: listError } = await supabase
-    .from('shopping_lists')
-    .insert({ status: 'draft' })
-    .select()
-    .single()
+    // Create new list
+    const { data: list, error: listError } = await supabase
+      .from('shopping_lists')
+      .insert({ status: 'draft' })
+      .select()
+      .single()
 
-  if (listError || !list) {
-    console.error('Supabase insert list error:', listError)
-    return NextResponse.json({ error: listError?.message ?? 'Erro ao criar lista' }, { status: 500 })
-  }
-
-  // Insert items
-  if (items.length > 0) {
-    const { error: itemsError } = await supabase
-      .from('list_items')
-      .insert(items.map(item => ({ ...item, list_id: list.id, status: 'pending' })))
-
-    if (itemsError) {
-      console.error('Supabase insert items error:', itemsError)
-      return NextResponse.json({ error: itemsError.message }, { status: 500 })
+    if (listError || !list) {
+      console.error('Supabase insert list error:', listError)
+      const msg = listError?.message || listError?.details || listError?.code || 'Sem resposta do banco'
+      return NextResponse.json({ error: msg }, { status: 500 })
     }
-  }
 
-  return NextResponse.json({ list })
+    // Insert items
+    if (items.length > 0) {
+      const { error: itemsError } = await supabase
+        .from('list_items')
+        .insert(items.map(item => ({ ...item, list_id: list.id, status: 'pending' })))
+
+      if (itemsError) {
+        console.error('Supabase insert items error:', itemsError)
+        return NextResponse.json({ error: itemsError.message || itemsError.code || 'Erro ao salvar itens' }, { status: 500 })
+      }
+    }
+
+    return NextResponse.json({ list })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('POST /api/list threw:', msg)
+    const isOffline = msg.includes('fetch failed') || msg.includes('ECONNREFUSED') || msg.includes('ENOTFOUND')
+    return NextResponse.json(
+      { error: isOffline ? 'Banco de dados offline. Aguarde o app restaurar e tente novamente.' : msg },
+      { status: 500 }
+    )
+  }
 }
 
 // PATCH /api/list — updates list status or item status
