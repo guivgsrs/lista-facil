@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sql } from '@/lib/db'
+import { applyOverrides, loadOverrides } from '@/lib/section-overrides'
 
 export const dynamic = 'force-dynamic'
 
 // GET /api/presets — todos os itens frequentes
 export async function GET() {
   try {
-    const presets = await sql`SELECT * FROM preset_items ORDER BY name ASC`
+    const [rows, overrides] = await Promise.all([
+      sql`SELECT * FROM preset_items ORDER BY name ASC`,
+      loadOverrides(),
+    ])
+    const presets = applyOverrides(rows as Array<{ name: string; section: string }>, overrides)
     return NextResponse.json({ presets })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

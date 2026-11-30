@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { SearchX, ShoppingCart, Camera, Pencil } from 'lucide-react'
+import { SearchX, ShoppingCart, Camera, Pencil, ChevronsUpDown } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { SECTIONS, getSectionOrder } from '@/lib/store-map'
 import type { ItemStatus, ListItem, SectionGroup } from '@/lib/types'
+import SectionSheet from './SectionSheet'
 
 type PageState = 'loading' | 'empty' | 'shopping'
 
@@ -48,6 +49,9 @@ export default function ShopPage() {
   const [pageState, setPageState] = useState<PageState>('loading')
   const [allItems, setAllItems]   = useState<ListItem[]>([])
   const [updating, setUpdating]   = useState<Set<string>>(new Set())
+  const [moving, setMoving]       = useState<ListItem | null>(null)
+  const [moveError, setMoveError] = useState('')
+  const closeSheet = useCallback(() => setMoving(null), [])
 
   const loadList = useCallback(async () => {
     setPageState('loading')
@@ -80,6 +84,25 @@ export default function ShopPage() {
     await fetch('/api/list', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update_item', item_id: itemId, status: 'not_found' }) })
     setUpdating(p => { const n = new Set(p); n.delete(itemId); return n })
+  }
+
+  async function moveItem(item: ListItem, section: string) {
+    setMoving(null)
+    setMoveError('')
+    const status: ItemStatus = item.status === 'not_found' ? 'pending' : item.status
+    if (section === item.section && status === item.status) return
+    setUpdating(p => new Set(p).add(item.id))
+    setAllItems(p => p.map(i => i.id === item.id ? { ...i, section, status } : i))
+    try {
+      const res = await fetch('/api/list', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'move_item', item_id: item.id, section }) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    } catch (err) {
+      console.error('Erro ao mudar corredor', err)
+      setAllItems(p => p.map(i => i.id === item.id ? item : i))
+      setMoveError(`Não deu para mudar o corredor de "${item.name}". Tente de novo.`)
+    }
+    setUpdating(p => { const n = new Set(p); n.delete(item.id); return n })
   }
 
   const buildSections = useCallback((items: ListItem[]): SectionGroup[] => {
@@ -165,6 +188,7 @@ export default function ShopPage() {
 
   // ── SHOPPING ───────────────────────────────────────────────
   return (
+    <>
     <main style={{ minHeight: '100dvh', background: 'var(--bg)', paddingBottom: 'calc(48px + env(safe-area-inset-bottom))' }}>
 
       {/* Nav bar */}
@@ -192,6 +216,10 @@ export default function ShopPage() {
 
       <div style={{ padding: '20px 16px 0' }}>
 
+        {moveError && (
+          <p role="alert" style={{ margin: '0 4px 12px', fontSize: 14, color: 'var(--red)' }}>{moveError}</p>
+        )}
+
         {/* Assaí */}
         {assai.length > 0 && (
           <>
@@ -199,7 +227,7 @@ export default function ShopPage() {
               Assaí Atacadista
             </p>
             {assai.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={false} onToggle={toggleItem} onCovabra={markCovabra} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={false} onToggle={toggleItem} onCovabra={markCovabra} onMove={setMoving} updating={updating} />
             ))}
           </>
         )}
@@ -211,7 +239,7 @@ export default function ShopPage() {
               Farmácia
             </p>
             {farmacia.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={true} onToggle={toggleItem} onCovabra={markCovabra} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={true} onToggle={toggleItem} onCovabra={markCovabra} onMove={setMoving} updating={updating} />
             ))}
           </>
         )}
@@ -223,22 +251,26 @@ export default function ShopPage() {
               Covabra
             </p>
             {covabra.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={true} onToggle={toggleItem} onCovabra={markCovabra} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={true} onToggle={toggleItem} onCovabra={markCovabra} onMove={setMoving} updating={updating} />
             ))}
           </>
         )}
 
       </div>
     </main>
+    {/* Fora do <main>: a animação de entrada dele prenderia o position: fixed */}
+    {moving && <SectionSheet item={moving} onSelect={s => moveItem(moving, s)} onClose={closeSheet} />}
+    </>
   )
 }
 
 /* ── SectionBlock ─────────────────────────────────────────── */
-function SectionBlock({ section, isExternalStore, onToggle, onCovabra, updating }: {
+function SectionBlock({ section, isExternalStore, onToggle, onCovabra, onMove, updating }: {
   section: SectionGroup
   isExternalStore: boolean
   onToggle:  (id: string, s: ItemStatus) => void
   onCovabra: (id: string) => void
+  onMove:    (item: ListItem) => void
   updating:  Set<string>
 }) {
   return (
@@ -256,6 +288,7 @@ function SectionBlock({ section, isExternalStore, onToggle, onCovabra, updating 
             hideCovabraBtn={isExternalStore}
             onToggle={() => onToggle(item.id, item.status)}
             onCovabra={() => onCovabra(item.id)}
+            onMove={() => onMove(item)}
           />
         ))}
       </div>
@@ -264,13 +297,14 @@ function SectionBlock({ section, isExternalStore, onToggle, onCovabra, updating 
 }
 
 /* ── CheckRow ─────────────────────────────────────────────── */
-function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra }: {
+function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, onMove }: {
   item:           ListItem
   isLast:         boolean
   loading:        boolean
   hideCovabraBtn: boolean
   onToggle:       () => void
   onCovabra:      () => void
+  onMove:         () => void
 }) {
   const checked = item.status === 'found'
   const showCovabra = !hideCovabraBtn && !checked && item.status !== 'not_found'
@@ -301,10 +335,15 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra }
           </button>
         )}
 
-        {/* Name */}
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{
-            margin: 0, fontSize: 17, fontWeight: checked ? 400 : 500,
+        {/* Name — toque para mudar o corredor */}
+        <button
+          onClick={onMove}
+          disabled={loading}
+          aria-label={`Mudar corredor de ${item.name}`}
+          style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 0, border: 'none', background: 'transparent', display: 'flex', alignItems: 'center', gap: 6, textAlign: 'left', cursor: 'pointer' }}
+        >
+          <span style={{
+            fontSize: 17, fontWeight: checked ? 400 : 500,
             color: checked ? 'var(--label-tertiary)' : 'var(--label-primary)',
             textDecoration: checked ? 'line-through' : 'none',
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -316,8 +355,9 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra }
               </span>
             )}
             {item.name}
-          </p>
-        </div>
+          </span>
+          <ChevronsUpDown size={14} color="var(--label-tertiary)" style={{ flexShrink: 0 }} aria-hidden={true} />
+        </button>
 
         {/* Circle — 44pt tap area, 26pt visual — RIGHT side */}
         <button

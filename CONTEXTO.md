@@ -18,6 +18,12 @@ Web app de lista de compras do casal, usado no celular.
 - Ícones: lucide-react. Sem emojis na UI (decisão do usuário: "cara de IA").
 - Regra global do usuário (`../CLAUDE.md`): antes de criar qualquer UI, ler `../MD BRAIN/UI-UX.md`.
 
+## Corredores e ícone (30/11/2026)
+- Classificação inicial: palavras-chave em `lib/store-map.ts`. Correções do usuário ficam na tabela `item_sections` (já criada no Neon) e têm prioridade (`lib/section-overrides.ts`, chave = nome sem acento/plural). Aplicadas no servidor em POST `/api/list`, `add_item`, `rename_item` e GET `/api/presets`.
+- Modo mercado: tocar no nome do item abre `app/shop/SectionSheet.tsx` → PATCH `move_item`.
+- Ícones: `app/icon.png`, `app/apple-icon.png`, `public/icon-*.png`, `app/manifest.ts`.
+- Falha conhecida nas palavras-chave: "batata" cai no Corredor 02 por causa de "batata palha".
+
 ## Variáveis de ambiente
 Novo código precisa só de: `DATABASE_URL` (connection string *pooled* do Neon) e `GEMINI_API_KEY`.
 Antigas do Supabase (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_MANAGEMENT_TOKEN`) ainda estão no Vercel e no `.env.local`; podem ser removidas depois da migração (o `.env.local` ainda é útil para exportar os dados do Supabase).
@@ -46,6 +52,8 @@ Antigas do Supabase (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
   - **Commit local `fe6603c` — NÃO foi feito push.** (Este CONTEXTO.md atualizado foi commitado em seguida, também sem push.)
 
 ## Próximos passos (em ordem — não fazer push antes do passo 3)
+**Passos 1 e 2 concluídos em 30/11/2026:** projeto Neon `lista-facil` (id `floral-rice-54417974`, São Paulo, conta gui.vgsrs@gmail.com) com o schema aplicado; `DATABASE_URL` no `.env.local`; dados migrados e conferidos linha a linha (4 listas, 61 itens, 34 presets). **Passos 3 e 4 concluídos em 30/11/2026:** `DATABASE_URL` na Vercel (Production e Preview), push de `c847e9c` e deploy em produção. Conferido só em leitura: `x-vercel-id` `gru1::gru1`, APIs de listas e presets com 200 em ~0,15–0,8 s, Home e `/shop` mostrando os dados. **Falta:** testar gravações no uso real (criar lista, marcar item, "Não achei", presets) e depois o passo 5.
+
 1. **Criar projeto no Neon** (console.neon.tech, login Google gui.vgsrs@gmail.com — usuário ainda precisa autorizar), região **AWS São Paulo (aws-sa-east-1)**. Rodar `schema.sql` no SQL Editor. Copiar a connection string *pooled*.
 2. **Migrar dados do Supabase** (projeto ref `heqfkhjzdwhxdbydfqci`): tabelas `shopping_lists`, `list_items`, `preset_items` (poucas linhas: ~8 listas + itens + ~34 presets). Opções: SQL Editor do painel Supabase gerando INSERTs, ou script local com as chaves do `.env.local` (a rede da VM da sessão anterior bloqueava supabase.co; no PC do usuário deve funcionar). Preservar `id`, `status`, `created_at`, `order_index`, `qty`. Inserir `shopping_lists` antes de `list_items` (FK).
 3. **Vercel** (conta guivgsrs): adicionar `DATABASE_URL` (Production/Preview/Development). Opcional: `.env.local` local com `DATABASE_URL` para `npm run dev`.

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import { sql } from '@/lib/db'
+import { applyOverrides, itemKey, loadOverrides } from '@/lib/section-overrides'
+import { SECTIONS } from '@/lib/store-map'
 
 export const dynamic = 'force-dynamic'
 
@@ -70,16 +72,17 @@ export async function POST(req: NextRequest) {
   }
   const listStatus = status === 'active' ? 'active' : 'draft'
   const listId = randomUUID()
-  const itemsJson = JSON.stringify(
-    (items ?? []).map((it, i) => ({
-      name: it.name,
-      section: it.section,
-      order_index: it.order_index ?? i,
-      qty: Math.max(1, Math.round(Number(it.qty) || 1)),
-    }))
-  )
 
   try {
+    const itemsJson = JSON.stringify(
+      applyOverrides(items ?? [], await loadOverrides()).map((it, i) => ({
+        name: it.name,
+        section: it.section,
+        order_index: it.order_index ?? i,
+        qty: Math.max(1, Math.round(Number(it.qty) || 1)),
+      }))
+    )
+
     const [, inserted] = await sql.transaction([
       sql`UPDATE shopping_lists SET status = 'completed' WHERE status IN ('draft', 'active')`,
       sql`INSERT INTO shopping_lists (id, status) VALUES (${listId}, ${listStatus}) RETURNING id, status, created_at`,
@@ -111,10 +114,30 @@ export async function PATCH(req: NextRequest) {
         await sql`UPDATE list_items SET status = ${body.status} WHERE id = ${body.item_id}`
         return NextResponse.json({ ok: true })
 
-      case 'rename_item':
+      case 'rename_item': {
         if (!body.item_id) break
-        await sql`UPDATE list_items SET name = ${body.name}, section = ${body.section} WHERE id = ${body.item_id}`
+        const [item] = applyOverrides([{ name: body.name, section: body.section }], await loadOverrides())
+        await sql`UPDATE list_items SET name = ${item.name}, section = ${item.section} WHERE id = ${body.item_id}`
         return NextResponse.json({ ok: true })
+      }
+
+      // Corrige o corredor de um item e memoriza para as próximas listas
+      case 'move_item': {
+        if (!body.item_id || !SECTIONS.some(s => s.id === body.section)) break
+        const [current] = await sql`SELECT name FROM list_items WHERE id = ${body.item_id}`
+        if (!current) return NextResponse.json({ error: 'Item não encontrado' }, { status: 404 })
+        await sql.transaction([
+          // Se estava como "não achei", volta a ficar pendente no novo lugar
+          sql`UPDATE list_items
+              SET section = ${body.section},
+                  status = CASE WHEN status = 'not_found' THEN 'pending' ELSE status END
+              WHERE id = ${body.item_id}`,
+          sql`INSERT INTO item_sections (name_key, section)
+              VALUES (${itemKey(current.name)}, ${body.section})
+              ON CONFLICT (name_key) DO UPDATE SET section = EXCLUDED.section, updated_at = NOW()`,
+        ])
+        return NextResponse.json({ ok: true })
+      }
 
       case 'delete_item':
         if (!body.item_id) break
@@ -124,9 +147,10 @@ export async function PATCH(req: NextRequest) {
       case 'add_item': {
         if (!body.list_id) break
         const qty = Math.max(1, Math.round(Number(body.qty) || 1))
+        const [item] = applyOverrides([{ name: body.name, section: body.section }], await loadOverrides())
         const rows = await sql`
           INSERT INTO list_items (list_id, name, section, order_index, qty, status)
-          VALUES (${body.list_id}, ${body.name}, ${body.section}, ${body.order_index ?? 999}, ${qty}, 'pending')
+          VALUES (${body.list_id}, ${item.name}, ${item.section}, ${body.order_index ?? 999}, ${qty}, 'pending')
           RETURNING *
         `
         return NextResponse.json({ item: rows[0] })

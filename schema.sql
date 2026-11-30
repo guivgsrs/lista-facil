@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS preset_items (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Correções de corredor feitas no modo mercado (chave = nome normalizado do item)
+CREATE TABLE IF NOT EXISTS item_sections (
+  name_key TEXT PRIMARY KEY,
+  section TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_list_items_list_id ON list_items(list_id);
 CREATE INDEX IF NOT EXISTS idx_shopping_lists_status_created ON shopping_lists(status, created_at DESC);
 
