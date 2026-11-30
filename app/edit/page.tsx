@@ -116,15 +116,10 @@ export default function EditPage() {
       const res  = await fetch('/api/list', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: items.map((it, i) => ({ name: it.name, section: it.section, order_index: i, qty: it.qty })) }),
+        body: JSON.stringify({ status: 'active', items: items.map((it, i) => ({ name: it.name, section: it.section, order_index: i, qty: it.qty })) }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error)
-      await fetch('/api/list', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'finalize', list_id: data.list.id }),
-      })
       setListId(data.list.id)
       setState('done')
     } catch (err) {

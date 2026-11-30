@@ -1,47 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { sql } from '@/lib/db'
 
-function getSupabase() {
-  return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
-}
+export const dynamic = 'force-dynamic'
 
-// GET /api/presets — returns all preset items
+// GET /api/presets — todos os itens frequentes
 export async function GET() {
-  const supabase = getSupabase()
-  const { data } = await supabase
-    .from('preset_items')
-    .select('*')
-    .order('name', { ascending: true })
-
-  return NextResponse.json({ presets: data ?? [] })
+  try {
+    const presets = await sql`SELECT * FROM preset_items ORDER BY name ASC`
+    return NextResponse.json({ presets })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('GET /api/presets falhou', msg)
+    return NextResponse.json({ presets: [], error: msg }, { status: 500 })
+  }
 }
 
-// POST /api/presets — adds a new preset item
+// POST /api/presets — adiciona um item frequente
 export async function POST(req: NextRequest) {
-  const supabase = getSupabase()
   const body = await req.json()
-
-  const { data, error } = await supabase
-    .from('preset_items')
-    .insert({ name: body.name, section: body.section })
-    .select()
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ preset: data })
+  try {
+    const rows = await sql`
+      INSERT INTO preset_items (name, section) VALUES (${body.name}, ${body.section}) RETURNING *
+    `
+    return NextResponse.json({ preset: rows[0] })
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 })
+  }
 }
 
-// DELETE /api/presets — removes a preset item
+// DELETE /api/presets?id=... — remove um item frequente
 export async function DELETE(req: NextRequest) {
-  const supabase = getSupabase()
-  const { searchParams } = new URL(req.url)
-  const id = searchParams.get('id')
-
+  const id = new URL(req.url).searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'ID obrigatório' }, { status: 400 })
 
-  await supabase.from('preset_items').delete().eq('id', id)
-  return NextResponse.json({ ok: true })
+  try {
+    await sql`DELETE FROM preset_items WHERE id = ${id}`
+    return NextResponse.json({ ok: true })
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 })
+  }
 }

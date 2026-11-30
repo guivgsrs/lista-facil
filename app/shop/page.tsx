@@ -51,11 +51,16 @@ export default function ShopPage() {
 
   const loadList = useCallback(async () => {
     setPageState('loading')
-    const res  = await fetch('/api/list')
-    const data = await res.json()
-    if (!data.list || data.list.status === 'draft') { setPageState('empty'); return }
-    setAllItems(data.items ?? [])
-    setPageState('shopping')
+    try {
+      const res  = await fetch('/api/list')
+      const data = await res.json()
+      if (!data.list || data.list.status === 'draft') { setPageState('empty'); return }
+      setAllItems(data.items ?? [])
+      setPageState('shopping')
+    } catch (err) {
+      console.error('Erro ao carregar lista', err)
+      setPageState('empty')
+    }
   }, [])
 
   useEffect(() => { loadList() }, [loadList])

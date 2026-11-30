@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
-import SupabaseGuard from './components/SupabaseGuard'
 
 export const metadata: Metadata = {
   title: 'Lista Fácil',
@@ -25,7 +24,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="pt-BR">
-      <body><SupabaseGuard>{children}</SupabaseGuard></body>
+      <body>{children}</body>
     </html>
   )
 }

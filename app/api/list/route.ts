@@ -1,175 +1,145 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { randomUUID } from 'crypto'
+import { sql } from '@/lib/db'
 
-function getSupabase() {
-  return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
+export const dynamic = 'force-dynamic'
+
+function errorResponse(err: unknown, fallback = 'Erro no banco de dados') {
+  const msg = err instanceof Error ? err.message : String(err)
+  console.error(fallback, msg)
+  return NextResponse.json({ error: msg || fallback }, { status: 500 })
 }
 
-// GET /api/list — returns the current active list, or ?history=true for last 6 completed
+// GET /api/list
+//   (sem params)      → lista atual (draft ou active) + itens, em 1 consulta
+//   ?overview=true    → lista atual + 6 últimas concluídas, com contagem de itens, em 1 consulta
 export async function GET(req: NextRequest) {
-  const supabase = getSupabase()
   const { searchParams } = new URL(req.url)
 
-  if (searchParams.get('history') === 'true') {
-    const { data: lists } = await supabase
-      .from('shopping_lists')
-      .select('id, status, created_at')
-      .eq('status', 'completed')
-      .order('created_at', { ascending: false })
-      .limit(6)
+  try {
+    if (searchParams.get('overview') === 'true' || searchParams.get('history') === 'true') {
+      const lists = await sql`
+        (
+          SELECT l.id, l.status, l.created_at,
+                 (SELECT count(*)::int FROM list_items i WHERE i.list_id = l.id) AS item_count
+          FROM shopping_lists l
+          WHERE l.status IN ('draft', 'active')
+          ORDER BY l.created_at DESC
+          LIMIT 1
+        )
+        UNION ALL
+        (
+          SELECT l.id, l.status, l.created_at,
+                 (SELECT count(*)::int FROM list_items i WHERE i.list_id = l.id) AS item_count
+          FROM shopping_lists l
+          WHERE l.status = 'completed'
+          ORDER BY l.created_at DESC
+          LIMIT 6
+        )
+      `
+      return NextResponse.json({ lists })
+    }
 
-    const listsWithCounts = await Promise.all(
-      (lists ?? []).map(async list => {
-        const { count } = await supabase
-          .from('list_items')
-          .select('*', { count: 'exact', head: true })
-          .eq('list_id', list.id)
-        return { ...list, item_count: count ?? 0 }
-      })
-    )
+    const rows = await sql`
+      SELECT
+        json_build_object('id', l.id, 'status', l.status, 'created_at', l.created_at) AS list,
+        COALESCE(
+          (SELECT json_agg(i ORDER BY i.order_index) FROM list_items i WHERE i.list_id = l.id),
+          '[]'::json
+        ) AS items
+      FROM shopping_lists l
+      WHERE l.status IN ('draft', 'active')
+      ORDER BY l.created_at DESC
+      LIMIT 1
+    `
 
-    return NextResponse.json({ lists: listsWithCounts })
+    if (rows.length === 0) return NextResponse.json({ list: null, items: [] })
+    return NextResponse.json({ list: rows[0].list, items: rows[0].items })
+  } catch (err) {
+    return errorResponse(err, 'GET /api/list falhou')
   }
-
-  const { data: list } = await supabase
-    .from('shopping_lists')
-    .select('id, status, created_at')
-    .in('status', ['draft', 'active'])
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .single()
-
-  if (!list) {
-    return NextResponse.json({ list: null, items: [] })
-  }
-
-  const { data: items } = await supabase
-    .from('list_items')
-    .select('*')
-    .eq('list_id', list.id)
-    .order('order_index', { ascending: true })
-
-  return NextResponse.json({ list, items: items ?? [] })
 }
 
-// POST /api/list — creates or replaces the draft list
+// POST /api/list — cria uma lista nova (arquiva a atual) numa única transação.
+// body: { items: [...], status?: 'draft' | 'active' }
 export async function POST(req: NextRequest) {
-  const supabase = getSupabase()
   const body = await req.json()
-  const { items } = body as { items: Array<{ name: string; section: string; order_index: number; qty: number }> }
+  const { items, status } = body as {
+    items: Array<{ name: string; section: string; order_index: number; qty: number }>
+    status?: 'draft' | 'active'
+  }
+  const listStatus = status === 'active' ? 'active' : 'draft'
+  const listId = randomUUID()
+  const itemsJson = JSON.stringify(
+    (items ?? []).map((it, i) => ({
+      name: it.name,
+      section: it.section,
+      order_index: it.order_index ?? i,
+      qty: Math.max(1, Math.round(Number(it.qty) || 1)),
+    }))
+  )
 
   try {
-    // Archive any existing draft lists
-    await supabase
-      .from('shopping_lists')
-      .update({ status: 'completed' })
-      .in('status', ['draft', 'active'])
-
-    // Create new list
-    const { data: list, error: listError } = await supabase
-      .from('shopping_lists')
-      .insert({ status: 'draft' })
-      .select()
-      .single()
-
-    if (listError || !list) {
-      console.error('Supabase insert list error:', listError)
-      const msg = listError?.message || listError?.details || listError?.code || 'Sem resposta do banco'
-      return NextResponse.json({ error: msg }, { status: 500 })
-    }
-
-    // Insert items
-    if (items.length > 0) {
-      const { error: itemsError } = await supabase
-        .from('list_items')
-        .insert(items.map(item => ({ ...item, list_id: list.id, status: 'pending' })))
-
-      if (itemsError) {
-        console.error('Supabase insert items error:', itemsError)
-        return NextResponse.json({ error: itemsError.message || itemsError.code || 'Erro ao salvar itens' }, { status: 500 })
-      }
-    }
-
-    return NextResponse.json({ list })
+    const [, inserted] = await sql.transaction([
+      sql`UPDATE shopping_lists SET status = 'completed' WHERE status IN ('draft', 'active')`,
+      sql`INSERT INTO shopping_lists (id, status) VALUES (${listId}, ${listStatus}) RETURNING id, status, created_at`,
+      sql`
+        INSERT INTO list_items (list_id, name, section, order_index, qty, status)
+        SELECT ${listId}, x.name, x.section, x.order_index, x.qty, 'pending'
+        FROM json_to_recordset(${itemsJson}::json) AS x(name text, section text, order_index int, qty int)
+      `,
+    ])
+    return NextResponse.json({ list: inserted[0] })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    console.error('POST /api/list threw:', msg)
-    const isOffline = msg.includes('fetch failed') || msg.includes('ECONNREFUSED') || msg.includes('ENOTFOUND')
-    return NextResponse.json(
-      { error: isOffline ? 'Banco de dados offline. Aguarde o app restaurar e tente novamente.' : msg },
-      { status: 500 }
-    )
+    return errorResponse(err, 'POST /api/list falhou')
   }
 }
 
-// PATCH /api/list — updates list status or item status
+// PATCH /api/list — atualiza lista ou item, conforme body.action
 export async function PATCH(req: NextRequest) {
-  const supabase = getSupabase()
   const body = await req.json()
 
-  // Finalize list
-  if (body.action === 'finalize' && body.list_id) {
-    await supabase
-      .from('shopping_lists')
-      .update({ status: 'active' })
-      .eq('id', body.list_id)
-    return NextResponse.json({ ok: true })
-  }
+  try {
+    switch (body.action) {
+      case 'finalize':
+        if (!body.list_id) break
+        await sql`UPDATE shopping_lists SET status = 'active' WHERE id = ${body.list_id}`
+        return NextResponse.json({ ok: true })
 
-  // Update item status
-  if (body.action === 'update_item' && body.item_id) {
-    const { error } = await supabase
-      .from('list_items')
-      .update({ status: body.status })
-      .eq('id', body.item_id)
+      case 'update_item':
+        if (!body.item_id) break
+        await sql`UPDATE list_items SET status = ${body.status} WHERE id = ${body.item_id}`
+        return NextResponse.json({ ok: true })
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({ ok: true })
-  }
+      case 'rename_item':
+        if (!body.item_id) break
+        await sql`UPDATE list_items SET name = ${body.name}, section = ${body.section} WHERE id = ${body.item_id}`
+        return NextResponse.json({ ok: true })
 
-  // Update item name
-  if (body.action === 'rename_item' && body.item_id) {
-    const { error } = await supabase
-      .from('list_items')
-      .update({ name: body.name, section: body.section })
-      .eq('id', body.item_id)
+      case 'delete_item':
+        if (!body.item_id) break
+        await sql`DELETE FROM list_items WHERE id = ${body.item_id}`
+        return NextResponse.json({ ok: true })
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({ ok: true })
-  }
+      case 'add_item': {
+        if (!body.list_id) break
+        const qty = Math.max(1, Math.round(Number(body.qty) || 1))
+        const rows = await sql`
+          INSERT INTO list_items (list_id, name, section, order_index, qty, status)
+          VALUES (${body.list_id}, ${body.name}, ${body.section}, ${body.order_index ?? 999}, ${qty}, 'pending')
+          RETURNING *
+        `
+        return NextResponse.json({ item: rows[0] })
+      }
 
-  // Delete item
-  if (body.action === 'delete_item' && body.item_id) {
-    await supabase.from('list_items').delete().eq('id', body.item_id)
-    return NextResponse.json({ ok: true })
-  }
-
-  // Add single item to existing list
-  if (body.action === 'add_item' && body.list_id) {
-    const { data, error } = await supabase
-      .from('list_items')
-      .insert({
-        list_id: body.list_id,
-        name: body.name,
-        section: body.section,
-        order_index: body.order_index ?? 999,
-        status: 'pending',
-      })
-      .select()
-      .single()
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({ item: data })
-  }
-
-  // Delete entire list
-  if (body.action === 'delete_list' && body.list_id) {
-    await supabase.from('list_items').delete().eq('list_id', body.list_id)
-    await supabase.from('shopping_lists').delete().eq('id', body.list_id)
-    return NextResponse.json({ ok: true })
+      case 'delete_list':
+        if (!body.list_id) break
+        // list_items é apagado em cascata (ON DELETE CASCADE)
+        await sql`DELETE FROM shopping_lists WHERE id = ${body.list_id}`
+        return NextResponse.json({ ok: true })
+    }
+  } catch (err) {
+    return errorResponse(err, `PATCH /api/list (${body.action}) falhou`)
   }
 
   return NextResponse.json({ error: 'Ação desconhecida' }, { status: 400 })

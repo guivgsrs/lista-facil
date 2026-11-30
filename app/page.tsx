@@ -101,27 +101,17 @@ export default function HomePage() {
 
   const load = useCallback(async () => {
     setLoading(true)
-    const [listRes, histRes] = await Promise.all([
-      fetch('/api/list'),
-      fetch('/api/list?history=true'),
-    ])
-    const listData = await listRes.json()
-    const histData = await histRes.json()
-
-    const all: ListEntry[] = []
-    if (listData.list) {
-      all.push({
-        id: listData.list.id,
-        status: listData.list.status,
-        created_at: listData.list.created_at,
-        item_count: (listData.items ?? []).length,
-      })
+    try {
+      const res  = await fetch('/api/list?overview=true')
+      const data = await res.json()
+      setLists((data.lists ?? []).map((l: ListEntry) => ({
+        id: l.id, status: l.status, created_at: l.created_at, item_count: l.item_count ?? 0,
+      })))
+    } catch (err) {
+      console.error('Erro ao carregar listas', err)
+    } finally {
+      setLoading(false)
     }
-    for (const h of (histData.lists ?? [])) {
-      all.push({ id: h.id, status: h.status as ListEntry['status'], created_at: h.created_at, item_count: h.item_count ?? 0 })
-    }
-    setLists(all)
-    setLoading(false)
   }, [])
 
   useEffect(() => { load() }, [load])
