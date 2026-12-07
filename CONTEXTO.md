@@ -20,7 +20,8 @@ Web app de lista de compras do casal, usado no celular.
 
 ## Corredores e ícone (30/11/2026)
 - Classificação inicial: palavras-chave em `lib/store-map.ts`. Correções do usuário ficam na tabela `item_sections` (já criada no Neon) e têm prioridade (`lib/section-overrides.ts`, chave = nome sem acento/plural). Aplicadas no servidor em POST `/api/list`, `add_item`, `rename_item` e GET `/api/presets`.
-- Modo mercado: tocar no nome do item abre `app/shop/SectionSheet.tsx` → PATCH `move_item`.
+- Modo mercado: tocar no nome de um item pendente abre `app/shop/ItemSheet.tsx` (nome, quantidade, corredor, remover) → PATCH `edit_item`/`delete_item`; botão "Adicionar item" → `add_item`. Item marcado: tocar no nome ou no círculo desmarca; "não achei" tem botão de desfazer.
+- Foto: câmera ou galeria; `lib/scan.ts` reduz a imagem para 2000 px antes do `/api/ocr` (limite de 4,5 MB da Vercel).
 - Ícones: `app/icon.png`, `app/apple-icon.png`, `public/icon-*.png`, `app/manifest.ts`.
 - Falha conhecida nas palavras-chave: "batata" cai no Corredor 02 por causa de "batata palha".
 

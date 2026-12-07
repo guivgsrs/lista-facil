@@ -2,7 +2,8 @@
 
 import React, { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronLeft, Loader2, Pencil } from 'lucide-react'
+import { ChevronLeft, ImageIcon, Loader2, Pencil } from 'lucide-react'
+import { scanList } from '@/lib/scan'
 import Link from 'next/link'
 
 type State = 'idle' | 'processing'
@@ -26,6 +27,7 @@ export default function CameraPage() {
   const [state, setState] = useState<State>('idle')
   const [error, setError]   = useState<string | null>(null)
   const fileInputRef        = useRef<HTMLInputElement>(null)
+  const galleryRef          = useRef<HTMLInputElement>(null)
   const router              = useRouter()
 
   function openCamera() {
@@ -34,16 +36,12 @@ export default function CameraPage() {
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
     setState('processing')
     setError(null)
-    const fd = new FormData()
-    fd.append('image', file)
     try {
-      const res  = await fetch('/api/ocr', { method: 'POST', body: fd })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? 'Erro desconhecido')
-      sessionStorage.setItem('camera_items', JSON.stringify(data.items))
+      sessionStorage.setItem('camera_items', JSON.stringify(await scanList(file)))
       router.push('/edit')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao processar imagem')
@@ -62,6 +60,8 @@ export default function CameraPage() {
         style={{ display: 'none' }}
         onChange={handleFileChange}
       />
+
+      <input ref={galleryRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
 
       {/* Topo: botão voltar */}
       <div style={{ padding: '16px 20px', paddingTop: 'max(16px, env(safe-area-inset-top))', position: 'relative', zIndex: 10 }}>
@@ -116,6 +116,18 @@ export default function CameraPage() {
 
       {/* Botão manual — fundo estilo glass, igual à referência do banco */}
       <div style={{ padding: '16px 20px', paddingBottom: 'max(28px, env(safe-area-inset-bottom))' }}>
+        <button
+          onClick={() => galleryRef.current?.click()}
+          disabled={state === 'processing'}
+          style={{
+            width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+            background: 'rgba(255,255,255,0.14)', border: 'none', borderRadius: 14, padding: '17px', marginBottom: 10,
+            color: '#fff', fontSize: 15, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', cursor: 'pointer',
+          }}
+        >
+          <ImageIcon size={16} aria-hidden={true} />
+          Escolher da galeria
+        </button>
         <Link
           href="/edit"
           style={{

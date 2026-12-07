@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Camera, ShoppingCart, Clock, Pencil, Loader2, Trash2, X } from 'lucide-react'
+import { Camera, ShoppingCart, Clock, Pencil, Loader2, Trash2, X, ImageIcon } from 'lucide-react'
+import { scanList } from '@/lib/scan'
 
 interface ListEntry {
   id: string
@@ -97,6 +98,7 @@ export default function HomePage() {
   const [scanError, setScanError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const galleryRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   const load = useCallback(async () => {
@@ -122,16 +124,12 @@ export default function HomePage() {
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
+    e.target.value = '' // permite escolher a mesma foto de novo
     if (!file) return
     setScanning(true)
     setScanError(null)
-    const fd = new FormData()
-    fd.append('image', file)
     try {
-      const res  = await fetch('/api/ocr', { method: 'POST', body: fd })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? 'Erro desconhecido')
-      sessionStorage.setItem('camera_items', JSON.stringify(data.items))
+      sessionStorage.setItem('camera_items', JSON.stringify(await scanList(file)))
       router.push('/edit')
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Erro ao processar imagem')
@@ -190,6 +188,9 @@ export default function HomePage() {
         style={{ display: 'none' }}
         onChange={handleFileChange}
       />
+
+      {/* Sem "capture": o iPhone oferece a galeria */}
+      <input ref={galleryRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
 
       {/* Nav bar */}
       <header className="apple-header" style={{ padding: '12px 20px', display: 'flex', justifyContent: 'center' }}>
@@ -253,19 +254,24 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Manual entry */}
-        <Link
-          href="/edit"
-          style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-            background: S.fill3, borderRadius: 14, padding: '13px',
-            color: S.p1, textDecoration: 'none', fontSize: 15, fontWeight: 500,
-            marginBottom: 20,
-          }}
-        >
-          <Pencil size={15} aria-hidden={true} />
-          Inserir manualmente
-        </Link>
+        {/* Galeria e entrada manual */}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+          <button
+            onClick={() => galleryRef.current?.click()}
+            disabled={scanning}
+            style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, background: S.fill3, border: 'none', borderRadius: 14, padding: '13px', color: S.p1, fontSize: 15, fontWeight: 500, cursor: 'pointer' }}
+          >
+            <ImageIcon size={15} aria-hidden={true} />
+            Da galeria
+          </button>
+          <Link
+            href="/edit"
+            style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, background: S.fill3, borderRadius: 14, padding: '13px', color: S.p1, textDecoration: 'none', fontSize: 15, fontWeight: 500 }}
+          >
+            <Pencil size={15} aria-hidden={true} />
+            Digitar
+          </Link>
+        </div>
 
         {/* Lists */}
         {lists.length > 0 && (

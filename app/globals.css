@@ -183,7 +183,7 @@ main {
 .sheet {
   width: 100%;
   max-width: 560px;
-  max-height: 80dvh;
+  height: 80dvh;
   display: flex;
   flex-direction: column;
   background: var(--sheet-bg);

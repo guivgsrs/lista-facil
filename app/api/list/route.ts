@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import { sql } from '@/lib/db'
 import { applyOverrides, itemKey, loadOverrides } from '@/lib/section-overrides'
-import { SECTIONS } from '@/lib/store-map'
+import { SECTIONS, assignSection } from '@/lib/store-map'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,6 +11,13 @@ function errorResponse(err: unknown, fallback = 'Erro no banco de dados') {
   console.error(fallback, msg)
   return NextResponse.json({ error: msg || fallback }, { status: 500 })
 }
+
+const isSection = (id: unknown) => SECTIONS.some(s => s.id === id)
+
+const rememberSection = (name: string, section: string) => sql`
+  INSERT INTO item_sections (name_key, section) VALUES (${itemKey(name)}, ${section})
+  ON CONFLICT (name_key) DO UPDATE SET section = EXCLUDED.section, updated_at = NOW()
+`
 
 // GET /api/list
 //   (sem params)      → lista atual (draft ou active) + itens, em 1 consulta
@@ -121,22 +128,28 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ ok: true })
       }
 
-      // Corrige o corredor de um item e memoriza para as próximas listas
-      case 'move_item': {
-        if (!body.item_id || !SECTIONS.some(s => s.id === body.section)) break
-        const [current] = await sql`SELECT name FROM list_items WHERE id = ${body.item_id}`
+      // Edita nome, quantidade e corredor. Corredor escolhido à mão fica memorizado.
+      case 'edit_item': {
+        const name = String(body.name ?? '').trim()
+        const chosen = body.section ?? null
+        if (!body.item_id || !name || (chosen && !isSection(chosen))) break
+        const [current] = await sql`SELECT * FROM list_items WHERE id = ${body.item_id}`
         if (!current) return NextResponse.json({ error: 'Item não encontrado' }, { status: 404 })
-        await sql.transaction([
-          // Se estava como "não achei", volta a ficar pendente no novo lugar
-          sql`UPDATE list_items
-              SET section = ${body.section},
-                  status = CASE WHEN status = 'not_found' THEN 'pending' ELSE status END
-              WHERE id = ${body.item_id}`,
-          sql`INSERT INTO item_sections (name_key, section)
-              VALUES (${itemKey(current.name)}, ${body.section})
-              ON CONFLICT (name_key) DO UPDATE SET section = EXCLUDED.section, updated_at = NOW()`,
-        ])
-        return NextResponse.json({ ok: true })
+
+        let section: string = chosen ?? current.section
+        if (!chosen && name !== current.name) {
+          // Nome corrigido: reclassifica, mantendo o corredor atual se o novo nome não for reconhecido
+          const auto = (await loadOverrides()).get(itemKey(name)) ?? assignSection(name)
+          if (auto !== 'sem_secao') section = auto
+        }
+        // Se estava como "não achei" e mudou de corredor, volta a ficar pendente
+        const status = chosen && current.status === 'not_found' ? 'pending' : current.status
+        const qty = Math.max(1, Math.round(Number(body.qty) || 1))
+
+        const update = sql`UPDATE list_items SET name = ${name}, qty = ${qty}, section = ${section}, status = ${status}
+                           WHERE id = ${body.item_id} RETURNING *`
+        const [rows] = await sql.transaction(chosen ? [update, rememberSection(name, chosen)] : [update])
+        return NextResponse.json({ item: rows[0] })
       }
 
       case 'delete_item':
@@ -147,12 +160,18 @@ export async function PATCH(req: NextRequest) {
       case 'add_item': {
         if (!body.list_id) break
         const qty = Math.max(1, Math.round(Number(body.qty) || 1))
-        const [item] = applyOverrides([{ name: body.name, section: body.section }], await loadOverrides())
-        const rows = await sql`
+        const draft = { name: String(body.name ?? '').trim(), section: String(body.section) }
+        if (!draft.name || !isSection(draft.section)) break
+        // Corredor escolhido à mão vale e é memorizado; senão, usa a correção salva
+        const [item] = body.remember_section ? [draft] : applyOverrides([draft], await loadOverrides())
+        const insert = sql`
           INSERT INTO list_items (list_id, name, section, order_index, qty, status)
           VALUES (${body.list_id}, ${item.name}, ${item.section}, ${body.order_index ?? 999}, ${qty}, 'pending')
           RETURNING *
         `
+        const [rows] = await sql.transaction(
+          body.remember_section ? [insert, rememberSection(item.name, item.section)] : [insert]
+        )
         return NextResponse.json({ item: rows[0] })
       }
 
