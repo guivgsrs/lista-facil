@@ -1,7 +1,15 @@
 // Deixa o app abrir sem internet. Os dados (/api) ficam por conta de lib/offline.ts.
-const CACHE = 'lista-facil-v1'
+const CACHE = 'lista-facil-v2'
 const PAGES = ['/', '/shop', '/edit', '/camera']
-const WAIT = 3000 // internet muito ruim: depois disso usa a cópia guardada
+const WAIT = 3000 // troca de tela com internet muito ruim
+
+// Guarda a tela só depois de guardar os arquivos que ela usa
+async function savePage(cache, page, res) {
+  const html = await res.clone().text()
+  const assets = [...new Set(html.match(/\/_next\/static\/[^"'\\\s)]+/g) ?? [])]
+  await Promise.all(assets.map(async url => (await cache.match(url)) || cache.add(url)))
+  await cache.put(page, res)
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -9,10 +17,7 @@ self.addEventListener('install', event => {
     for (const page of PAGES) {
       const res = await fetch(page, { cache: 'reload' })
       if (!res.ok) throw new Error(`${page}: ${res.status}`)
-      const html = await res.clone().text()
-      await cache.put(page, res)
-      const assets = [...new Set(html.match(/\/_next\/static\/[^"'\\\s)]+/g) ?? [])]
-      await Promise.all(assets.map(url => cache.add(url).catch(() => {})))
+      await savePage(cache, page, res)
     }
     await self.skipWaiting()
   })())
@@ -50,14 +55,14 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE)
       const saved = await cache.match(url.pathname)
-      const fresh = fetch(request).then(async res => {
-        if (res.ok) await cache.put(url.pathname, res.clone())
+      // Abre na hora com a cópia guardada e atualiza para a próxima vez
+      const fresh = fetch(request).then(res => {
+        if (res.ok) event.waitUntil(savePage(cache, url.pathname, res.clone()).catch(() => {}))
         return res
       })
       if (!saved) return fresh
       event.waitUntil(fresh.catch(() => {}))
-      const slow = new Promise(resolve => setTimeout(() => resolve(saved.clone()), WAIT))
-      return Promise.race([fresh.then(res => res.ok ? res : saved.clone()), slow]).catch(() => saved)
+      return saved
     })())
     return
   }

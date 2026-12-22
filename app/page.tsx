@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Camera, ShoppingCart, Clock, Pencil, Loader2, Trash2, X, ImageIcon } from 'lucide-react'
 import { scanList } from '@/lib/scan'
+import { timedFetch } from '@/lib/offline'
 
 interface ListEntry {
   id: string
@@ -12,6 +13,8 @@ interface ListEntry {
   created_at: string
   item_count: number
 }
+
+const LISTS_KEY = 'lista-facil:listas'
 
 const S = {
   bg: 'var(--bg)', card: 'var(--bg-card)',
@@ -92,7 +95,6 @@ function ViewfinderCorners() {
 }
 
 export default function HomePage() {
-  const [loading, setLoading] = useState(true)
   const [lists, setLists] = useState<ListEntry[]>([])
   const [scanning, setScanning] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
@@ -102,17 +104,16 @@ export default function HomePage() {
   const router = useRouter()
 
   const load = useCallback(async () => {
-    setLoading(true)
+    // Mostra a última cópia guardada e atualiza por trás
+    try { setLists(JSON.parse(localStorage.getItem(LISTS_KEY) ?? '[]')) } catch {}
     try {
-      const res  = await fetch('/api/list?overview=true')
+      const res  = await timedFetch('/api/list?overview=true')
+      if (!res.ok) return
       const data = await res.json()
-      setLists((data.lists ?? []).map((l: ListEntry) => ({
-        id: l.id, status: l.status, created_at: l.created_at, item_count: l.item_count ?? 0,
-      })))
+      setLists(data.lists ?? [])
+      localStorage.setItem(LISTS_KEY, JSON.stringify(data.lists ?? []))
     } catch (err) {
       console.error('Erro ao carregar listas', err)
-    } finally {
-      setLoading(false)
     }
   }, [])
 
@@ -147,33 +148,6 @@ export default function HomePage() {
     setLists(p => p.filter(l => l.id !== listId))
     setDeleting(p => { const n = new Set(p); n.delete(listId); return n })
   }
-
-  /* ── Loading ── */
-  if (loading) return (
-    <main style={{ minHeight: '100dvh', background: S.bg }}>
-      <header className="apple-header" style={{ padding: '12px 20px', display: 'flex', justifyContent: 'center' }}>
-        <div className="skeleton" style={{ height: 32, width: 160, borderRadius: 9 }} />
-      </header>
-      <div style={{ padding: '16px 16px 0' }}>
-        <div className="skeleton" style={{ height: 32, width: 200, borderRadius: 8, marginBottom: 16 }} />
-        <div className="skeleton" style={{ height: 172, borderRadius: 20, marginBottom: 8 }} />
-        <div className="skeleton" style={{ height: 44, borderRadius: 14, marginBottom: 20 }} />
-        <div className="skeleton" style={{ height: 13, width: '30%', marginBottom: 8 }} />
-        <div style={{ background: S.card, borderRadius: 12, overflow: 'hidden' }}>
-          {[0, 1].map(i => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', borderBottom: i === 0 ? `0.5px solid ${S.sep}` : 'none' }}>
-              <div className="skeleton" style={{ width: 36, height: 36, borderRadius: 10, flexShrink: 0 }} />
-              <div style={{ flex: 1 }}>
-                <div className="skeleton" style={{ height: 16, width: '45%', marginBottom: 5 }} />
-                <div className="skeleton" style={{ height: 13, width: '30%' }} />
-              </div>
-              <div className="skeleton" style={{ height: 24, width: 64, borderRadius: 12 }} />
-            </div>
-          ))}
-        </div>
-      </div>
-    </main>
-  )
 
   /* ── Ready ── */
   return (

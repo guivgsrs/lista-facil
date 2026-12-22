@@ -68,4 +68,4 @@ Antigas do Supabase (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 ## Modo mercado sem internet
 
 - `lib/offline.ts`: lista guardada no aparelho + fila de mudanças, enviada quando a internet volta (sem mensagens de erro).
-- `public/sw.js`: abre o app sem internet (mudar o nome do cache `lista-facil-v1` se precisar descartar).
+- `public/sw.js`: abre o app sem internet (mudar o nome do cache `lista-facil-v2` se precisar descartar).
