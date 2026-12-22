@@ -7,14 +7,9 @@ import Link from 'next/link'
 import { SECTIONS, assignSection, getSectionOrder } from '@/lib/store-map'
 import type { ItemStatus, ListItem, SectionGroup } from '@/lib/types'
 import ItemSheet, { type ItemDraft } from './ItemSheet'
+import { enqueue, fetchList, readList, saveList, type CachedList, type Op } from '@/lib/offline'
 
 type PageState = 'loading' | 'empty' | 'shopping'
-
-async function patchList(body: object) {
-  const res = await fetch('/api/list', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return res.json()
-}
 
 function SegmentedControl({ active }: { active: 'edit' | 'shop' }) {
   const [pending, setPending] = useState<'edit' | 'shop' | null>(null)
@@ -54,82 +49,84 @@ function SegmentedControl({ active }: { active: 'edit' | 'shop' }) {
 export default function ShopPage() {
   const [pageState, setPageState] = useState<PageState>('loading')
   const [allItems, setAllItems]   = useState<ListItem[]>([])
-  const [updating, setUpdating]   = useState<Set<string>>(new Set())
   const [listId, setListId]       = useState('')
   const [editing, setEditing]     = useState<ListItem | 'new' | null>(null)
-  const [error, setError]         = useState('')
   const closeSheet = useCallback(() => setEditing(null), [])
 
-  const loadList = useCallback(async () => {
-    setPageState('loading')
-    try {
-      const res  = await fetch('/api/list')
-      const data = await res.json()
-      if (!data.list || data.list.status === 'draft') { setPageState('empty'); return }
-      setListId(data.list.id)
-      setAllItems(data.items ?? [])
-      setPageState('shopping')
-    } catch (err) {
-      console.error('Erro ao carregar lista', err)
-      setPageState('empty')
-    }
+  const show = useCallback((list: CachedList) => {
+    setListId(list.listId)
+    setAllItems(list.items)
+    setPageState('shopping')
   }, [])
 
-  useEffect(() => { loadList() }, [loadList])
+  // Atualiza com o servidor quando der; sem internet, fica a lista do aparelho
+  const refresh = useCallback(async () => {
+    const list = await fetchList()
+    if (list) { saveList(list); show(list) }
+    else if (list === null) { saveList(null); setPageState('empty') }
+    else setPageState(state => state === 'loading' ? 'empty' : state)
+  }, [show])
 
-  // Aplica a mudança na tela e grava; se falhar, volta como estava
-  async function persist(item: ListItem, next: ListItem | null, body: object, failure: string) {
-    setError('')
-    setUpdating(p => new Set(p).add(item.id))
-    setAllItems(p => next ? p.map(i => i.id === item.id ? next : i) : p.filter(i => i.id !== item.id))
-    try {
-      const data = await patchList(body)
-      if (data.item) setAllItems(p => p.map(i => i.id === item.id ? data.item : i))
-    } catch (err) {
-      console.error(failure, err)
-      setAllItems(p => next ? p.map(i => i.id === item.id ? item : i) : [...p, item])
-      setError(failure)
+  const loadList = useCallback(() => {
+    const cached = readList()
+    if (cached) show(cached)
+    else setPageState('loading')
+    refresh()
+  }, [show, refresh])
+
+  useEffect(() => {
+    loadList()
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
+    window.addEventListener('lista-enviada', refresh)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('lista-enviada', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
     }
-    setUpdating(p => { const n = new Set(p); n.delete(item.id); return n })
+  }, [loadList, refresh])
+
+  // Vale na hora: muda a tela, guarda no aparelho e põe na fila de envio
+  function apply(items: ListItem[], op: Op) {
+    setAllItems(items)
+    saveList({ listId, items })
+    enqueue(op)
   }
+
+  const replace = (next: ListItem) => allItems.map(i => i.id === next.id ? next : i)
 
   function setStatus(item: ListItem, status: ItemStatus) {
-    persist(item, { ...item, status }, { action: 'update_item', item_id: item.id, status },
-      `Não deu para atualizar "${item.name}". Tente de novo.`)
+    apply(replace({ ...item, status }), { action: 'update_item', item_id: item.id, status })
   }
 
-  async function saveItem(draft: ItemDraft) {
+  function saveItem(draft: ItemDraft) {
     const item = editing === 'new' ? null : editing
     setEditing(null)
     if (item) {
       const moved = draft.section !== null
       if (!moved && draft.name === item.name && draft.qty === item.qty) return
-      persist(item,
-        { ...item, name: draft.name, qty: draft.qty, section: draft.section ?? item.section,
-          status: moved && item.status === 'not_found' ? 'pending' : item.status },
-        { action: 'edit_item', item_id: item.id, name: draft.name, qty: draft.qty, section: draft.section },
-        `Não deu para salvar "${item.name}". Tente de novo.`)
+      apply(
+        replace({ ...item, name: draft.name, qty: draft.qty, section: draft.section ?? item.section,
+          status: moved && item.status === 'not_found' ? 'pending' : item.status }),
+        { action: 'edit_item', item_id: item.id, name: draft.name, qty: draft.qty, section: draft.section })
       return
     }
-    setError('')
-    try {
-      const data = await patchList({
-        action: 'add_item', list_id: listId, name: draft.name, qty: draft.qty,
-        section: draft.section ?? assignSection(draft.name), remember_section: draft.section !== null,
-        order_index: Math.max(-1, ...allItems.map(i => i.order_index)) + 1,
-      })
-      setAllItems(p => [...p, data.item])
-    } catch (err) {
-      console.error('Erro ao incluir item', err)
-      setError(`Não deu para incluir "${draft.name}". Tente de novo.`)
+    const added: ListItem = {
+      id: crypto.randomUUID(), list_id: listId, name: draft.name, qty: draft.qty,
+      section: draft.section ?? assignSection(draft.name), status: 'pending',
+      order_index: Math.max(-1, ...allItems.map(i => i.order_index)) + 1,
+      created_at: new Date().toISOString(),
     }
+    apply([...allItems, added], {
+      action: 'add_item', id: added.id, list_id: listId, name: added.name, qty: added.qty,
+      section: added.section, remember_section: draft.section !== null, order_index: added.order_index,
+    })
   }
 
   function removeItem() {
     const item = editing
     setEditing(null)
     if (item && item !== 'new') {
-      persist(item, null, { action: 'delete_item', item_id: item.id }, `Não deu para remover "${item.name}". Tente de novo.`)
+      apply(allItems.filter(i => i.id !== item.id), { action: 'delete_item', item_id: item.id })
     }
   }
 
@@ -244,10 +241,6 @@ export default function ShopPage() {
 
       <div style={{ padding: '20px 16px 0' }}>
 
-        {error && (
-          <p role="alert" style={{ margin: '0 4px 12px', fontSize: 14, color: 'var(--red)' }}>{error}</p>
-        )}
-
         {/* Assaí */}
         {assai.length > 0 && (
           <>
@@ -255,7 +248,7 @@ export default function ShopPage() {
               Assaí Atacadista
             </p>
             {assai.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={false} onStatus={setStatus} onEdit={setEditing} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={false} onStatus={setStatus} onEdit={setEditing} />
             ))}
           </>
         )}
@@ -267,7 +260,7 @@ export default function ShopPage() {
               Farmácia
             </p>
             {farmacia.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={true} onStatus={setStatus} onEdit={setEditing} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={true} onStatus={setStatus} onEdit={setEditing} />
             ))}
           </>
         )}
@@ -279,7 +272,7 @@ export default function ShopPage() {
               Covabra
             </p>
             {covabra.map(s => (
-              <SectionBlock key={s.id} section={s} isExternalStore={true} onStatus={setStatus} onEdit={setEditing} updating={updating} />
+              <SectionBlock key={s.id} section={s} isExternalStore={true} onStatus={setStatus} onEdit={setEditing} />
             ))}
           </>
         )}
@@ -300,12 +293,11 @@ export default function ShopPage() {
 }
 
 /* ── SectionBlock ─────────────────────────────────────────── */
-function SectionBlock({ section, isExternalStore, onStatus, onEdit, updating }: {
+function SectionBlock({ section, isExternalStore, onStatus, onEdit }: {
   section: SectionGroup
   isExternalStore: boolean
   onStatus: (item: ListItem, status: ItemStatus) => void
   onEdit:   (item: ListItem) => void
-  updating: Set<string>
 }) {
   return (
     <div style={{ marginBottom: 10 }}>
@@ -318,7 +310,6 @@ function SectionBlock({ section, isExternalStore, onStatus, onEdit, updating }: 
             key={item.id}
             item={item}
             isLast={idx === section.items.length - 1}
-            loading={updating.has(item.id)}
             hideCovabraBtn={isExternalStore}
             onToggle={() => onStatus(item, item.status === 'found' ? 'pending' : 'found')}
             onCovabra={() => onStatus(item, 'not_found')}
@@ -332,10 +323,9 @@ function SectionBlock({ section, isExternalStore, onStatus, onEdit, updating }: 
 }
 
 /* ── CheckRow ─────────────────────────────────────────────── */
-function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, onRestore, onEdit }: {
+function CheckRow({ item, isLast, hideCovabraBtn, onToggle, onCovabra, onRestore, onEdit }: {
   item:           ListItem
   isLast:         boolean
-  loading:        boolean
   hideCovabraBtn: boolean
   onToggle:       () => void
   onCovabra:      () => void
@@ -350,14 +340,11 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, 
       <div style={{
         display: 'flex', alignItems: 'center', gap: 12,
         padding: '13px 16px', minHeight: 50,
-        opacity: loading ? 0.55 : 1,
-        transition: 'opacity 0.15s ease',
       }}>
         {/* Covabra icon — LEFT side, only when applicable */}
         {showCovabra && (
           <button
             onClick={onCovabra}
-            disabled={loading}
             aria-label="Mover para Covabra"
             style={{
               background: 'var(--fill-tertiary)',
@@ -375,7 +362,6 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, 
         {item.status === 'not_found' && (
           <button
             onClick={onRestore}
-            disabled={loading}
             aria-label={`Desfazer "não achei" de ${item.name}`}
             style={{ background: 'var(--fill-tertiary)', border: 'none', borderRadius: 8, padding: '10px 10px', minHeight: 44, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
           >
@@ -386,7 +372,6 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, 
         {/* Name — marcado: toque desmarca; senão abre a edição */}
         <button
           onClick={checked ? onToggle : onEdit}
-          disabled={loading}
           aria-label={checked ? `Desmarcar ${item.name}` : `Editar ${item.name}`}
           style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 0, border: 'none', background: 'transparent', display: 'flex', alignItems: 'center', gap: 6, textAlign: 'left', cursor: 'pointer' }}
         >
@@ -410,7 +395,6 @@ function CheckRow({ item, isLast, loading, hideCovabraBtn, onToggle, onCovabra, 
         {/* Circle — 44pt tap area, 26pt visual — RIGHT side */}
         <button
           onClick={onToggle}
-          disabled={loading}
           aria-label={checked ? 'Desmarcar' : 'Marcar como encontrado'}
           style={{
             width: 44, height: 44, borderRadius: '50%', flexShrink: 0, padding: 0,

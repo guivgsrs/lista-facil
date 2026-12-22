@@ -64,3 +64,8 @@ Antigas do Supabase (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 ## Problemas conhecidos
 - `SETUP.md` desatualizado (ainda fala de Supabase).
 - Na sessão de 30/11, alguns arquivos do OneDrive (ex.: `next-env.d.ts`, objetos antigos do `.git`) apareciam como não legíveis na VM (provavelmente "somente online"); no Windows devem estar normais.
+
+## Modo mercado sem internet
+
+- `lib/offline.ts`: lista guardada no aparelho + fila de mudanças, enviada quando a internet volta (sem mensagens de erro).
+- `public/sw.js`: abre o app sem internet (mudar o nome do cache `lista-facil-v1` se precisar descartar).

@@ -164,9 +164,13 @@ export async function PATCH(req: NextRequest) {
         if (!draft.name || !isSection(draft.section)) break
         // Corredor escolhido à mão vale e é memorizado; senão, usa a correção salva
         const [item] = body.remember_section ? [draft] : applyOverrides([draft], await loadOverrides())
+        // O id vem do aparelho: reenviar não duplica. Se a lista foi apagada, não faz nada.
+        const id = body.id ?? randomUUID()
         const insert = sql`
-          INSERT INTO list_items (list_id, name, section, order_index, qty, status)
-          VALUES (${body.list_id}, ${item.name}, ${item.section}, ${body.order_index ?? 999}, ${qty}, 'pending')
+          INSERT INTO list_items (id, list_id, name, section, order_index, qty, status)
+          SELECT ${id}, l.id, ${item.name}, ${item.section}, ${body.order_index ?? 999}, ${qty}, 'pending'
+          FROM shopping_lists l WHERE l.id = ${body.list_id}
+          ON CONFLICT (id) DO NOTHING
           RETURNING *
         `
         const [rows] = await sql.transaction(
